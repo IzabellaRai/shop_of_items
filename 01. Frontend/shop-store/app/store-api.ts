@@ -1,4 +1,4 @@
-export type ProductType = "kit" | "guide";
+export type ProductType = "kit" | "guide" | "finished";
 export type Category = { id: string; name: string };
 export type User = { id: string; name: string; email: string };
 export type Product = {
@@ -16,6 +16,7 @@ export type Product = {
   materials: string[];
   imageUrl: string;
   relatedId: string | null;
+  stock: number | null;
 };
 
 export type Catalog = { categories: Category[]; products: Product[] };
@@ -32,7 +33,12 @@ export type Order = {
 export type Account = { orders: Order[]; listings: Product[]; sales: number; revenue: number };
 export type Guide = { title: string; guide: string };
 
-export const productLabels = { kit: "Набор", guide: "Инструкция" } as const;
+export const productLabels = { kit: "Набор", guide: "Инструкция", finished: "Готовое изделие" } as const;
+
+export const stockLabel = (stock: number) => stock === 0 ? "Продано" : `В наличии: ${stock} шт.`;
+
+export const quantityLimit = (product: Product) =>
+  product.type === "guide" ? 1 : Math.min(product.stock ?? 20, 20);
 
 export const rubles = (price: number) => new Intl.NumberFormat("ru-RU", {
   style: "currency", currency: "RUB", maximumFractionDigits: 0,

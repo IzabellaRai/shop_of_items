@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import {
-  ArrowRight, ArrowUpRight, BookOpen, Clock3, Flower2, Heart, LayoutGrid, Package, PencilLine,
+  ArrowRight, ArrowUpRight, BookOpen, Clock3, Flower2, Gift, Heart, LayoutGrid, Package, PencilLine,
   Plus, Search, ShoppingBag, Sparkles, UserRound, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -11,7 +11,7 @@ import {
   AccountPanel, AuthPanel, CartPanel, Dialog, GuidePanel, PanelMessage, ProductPanel, ProductPhoto, PublishPanel, ReceiptPanel,
 } from "./store-panels";
 import {
-  api, errorMessage, productLabels, rubles,
+  api, errorMessage, productLabels, rubles, stockLabel,
   type Account, type CartItem, type Catalog, type Guide, type Order, type Product, type ProductDetail, type ProductType, type User,
 } from "./store-api";
 
@@ -71,6 +71,7 @@ function ProductCard({ product, favorite, inCart, own, onFavorite, onOpen, onAdd
   product: Product; favorite: boolean; inCart: boolean; own: boolean;
   onFavorite: () => void; onOpen: () => void; onAdd: () => void;
 }) {
+  const soldOut = product.stock === 0;
   return (
     <article className="product-card">
       <div className={`card-photo ${product.categoryId}`}>
@@ -86,13 +87,15 @@ function ProductCard({ product, favorite, inCart, own, onFavorite, onOpen, onAdd
         </button>
       </div>
       <div className="card-content">
-        <p className="card-meta">{product.category}<span><Clock3 size={14} />{product.duration}</span></p>
+        <p className="card-meta">{product.category}{product.stock === null
+          ? <span><Clock3 size={14} />{product.duration}</span>
+          : <span className={`stock-label ${soldOut ? "out-of-stock" : ""}`}>{stockLabel(product.stock)}</span>}</p>
         <h3><button className="card-title" onClick={onOpen}>{product.title}</button></h3>
         <p className="card-author">{product.author}</p>
         <div className="card-footer">
           <strong>{rubles(product.price)}</strong>
-          <button type="button" className={`quick-add ${inCart ? "in-cart" : ""}`}
-            aria-label={`${own ? "Открыть карточку" : inCart ? "Открыть корзину с товаром" : "В корзину"}: ${product.title}`}
+          <button type="button" className={`quick-add ${inCart ? "in-cart" : ""}`} disabled={soldOut && !own && !inCart}
+            aria-label={`${own ? "Открыть карточку" : inCart ? "Открыть корзину с товаром" : soldOut ? "Продано" : "В корзину"}: ${product.title}`}
             onClick={own ? onOpen : onAdd}>
             {own ? <ArrowUpRight size={19} /> : inCart ? <ShoppingBag size={18} /> : <Plus size={21} />}
           </button>
@@ -191,6 +194,7 @@ export default function Storefront() {
       open({ kind: "cart" });
       return;
     }
+    if (product.stock === 0) return;
     if (cart.items.length >= 30) {
       open({ kind: "cart" });
       setToast("В корзине может быть до 30 разных товаров");
@@ -203,7 +207,7 @@ export default function Storefront() {
 
   function publish(product: Product) {
     setCatalog((current) => ({ ...current, products: [product, ...current.products.filter((item) => item.id !== product.id)] }));
-    setFormat("all");
+    setFormat(product.type === "finished" ? "finished" : "all");
     setCategory("");
     setQuery("");
     setFavoritesOnly(false);
@@ -239,8 +243,9 @@ export default function Storefront() {
         return (loading || catalogError) && cart.items.length > 0
           ? <PanelMessage title="Корзина"><p>{loading ? "Загружаем товары…" : catalogError}</p></PanelMessage>
           : <CartPanel lines={lines} user={user} requestKey={cart.key} change={changeQuantity} signIn={() => needUser("cart")}
-            close={() => { open(null); goCatalog(); }} onOrder={(order) => {
+            close={() => { open(null); goCatalog(); }} onAvailabilityError={() => void loadCatalog()} onOrder={(order) => {
               setCart((current) => current.key === cart.key ? emptyCart : current);
+              void loadCatalog();
               open({ kind: "receipt", order });
             }} />;
       case "account":
@@ -301,7 +306,7 @@ export default function Storefront() {
           <div className="section-heading">
             <div>
               <h2 id="catalog-title">{favoritesOnly ? "Избранное" : "Каталог"}</h2>
-              <p>{favoritesOnly ? "Работы, к которым хочется вернуться" : "Выбери, что хочется сделать сегодня"}</p>
+              <p>{favoritesOnly ? "Работы, к которым хочется вернуться" : "Наборы, инструкции и готовые работы мастеров"}</p>
             </div>
             <div className="search-field">
               <Search size={19} aria-hidden="true" />
@@ -314,6 +319,7 @@ export default function Storefront() {
               <button aria-pressed={format === "all"} onClick={() => setFormat("all")}><LayoutGrid size={16} /> Все работы</button>
               <button aria-pressed={format === "kit"} onClick={() => setFormat("kit")}><Package size={17} /> Наборы</button>
               <button aria-pressed={format === "guide"} onClick={() => setFormat("guide")}><BookOpen size={17} /> Инструкции</button>
+              <button aria-pressed={format === "finished"} onClick={() => setFormat("finished")}><Gift size={17} /> Готовые изделия</button>
             </div>
             <label className="category-filter">
               <span className="sr-only">Категория</span>
@@ -339,13 +345,13 @@ export default function Storefront() {
 
         <section className="creator-band" aria-labelledby="creator-title">
           <span className="creator-icon"><PencilLine size={30} strokeWidth={1.6} /></span>
-          <div><h2 id="creator-title">У тебя есть своя идея?</h2><p>Добавь инструкцию или собери набор, чтобы продавать свою работу на «Сделайке».</p></div>
+          <div><h2 id="creator-title">Есть что показать?</h2><p>Выставь готовое изделие, добавь инструкцию или собери набор для продажи.</p></div>
           <button className="button primary" onClick={() => needUser("publish")}>Стать автором <ArrowUpRight size={18} /></button>
         </section>
       </main>
 
       <footer className="site-footer shell">
-        <Brand /><p>Наборы и инструкции от независимых авторов</p>
+        <Brand /><p>Магазин работ независимых авторов</p>
         <button className="text-button" onClick={() => goCatalog()}>Каталог <ArrowUpRight size={16} /></button>
       </footer>
 

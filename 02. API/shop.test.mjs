@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { openDatabase } from "../03. DB/database.mjs";
 import { createShopServer } from "./http.mjs";
@@ -118,4 +121,97 @@ test("автор публикует фото, связывает форматы 
   assert.equal(account.sales, 1);
   assert.equal(account.revenue, 700);
   assert.equal(account.listings.length, 2);
+});
+
+test("готовое изделие требует адрес, сохраняет остаток и продаётся один раз", async (t) => {
+  const request = await start(t);
+  const owner = await register(request, "maker@example.test");
+  const buyers = await Promise.all(["buyer1@example.test", "buyer2@example.test"].map((email) => register(request, email)));
+  const image = await readFile(new URL("../01. Frontend/shop-store/public/crafts/finished-dish.webp", import.meta.url));
+  const data = new FormData();
+  for (const [field, value] of Object.entries({
+    title: "Тарелочка с цветком", description: "Готовое изделие с глянцевой поверхностью.", type: "finished",
+    categoryId: "clay", price: "900", materials: "Керамика",
+  })) data.set(field, value);
+  data.set("image", new File([image], "finished.webp", { type: "image/webp" }));
+  const publish = () => request("/products", { ...owner, method: "POST", body: data });
+  assert.equal((await publish()).status, 400);
+  data.set("stock", "1");
+  const response = await publish();
+  assert.equal(response.status, 201);
+  const { product } = await response.json();
+  assert.equal(product.stock, 1);
+  assert.equal(product.relatedId, null);
+  assert.equal((await request(`/guides/${product.id}`, owner)).status, 404);
+
+  const items = [{ productId: product.id, quantity: 1 }];
+  const json = { requestKey: "finished-purchase", address: "Екатеринбург, ул. Ленина, 10", items };
+  assert.equal((await request("/orders", { ...buyers[0], json: { ...json, address: "" } })).status, 400);
+  const results = await Promise.all(buyers.map((buyer) => request("/orders", { ...buyer, json })));
+  const winner = results.findIndex((result) => result.status === 201);
+  assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+  const { order } = await results[winner].json();
+  const retry = await request("/orders", { ...buyers[winner], json });
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).order.id, order.id);
+  assert.equal(order.items[0].type, "finished");
+  assert.equal(order.total, 900);
+  assert.equal((await request(`/guides/${product.id}`, buyers[winner])).status, 404);
+  const listing = await (await request(`/products/${product.id}`)).json();
+  assert.equal(listing.product.stock, 0);
+
+  const bundle = [{ productId: "lavender-ring-dish", quantity: 1 }, ...items];
+  assert.equal((await request("/orders", { ...buyers[1 - winner], json: { ...json, items: bundle } })).status, 409);
+  assert.equal((await (await request("/products/lavender-ring-dish")).json()).product.stock, 3);
+  const seller = await (await request("/account", owner)).json();
+  assert.equal(seller.listings[0].stock, 0);
+  assert.equal(seller.sales, 1);
+  assert.equal(seller.revenue, 900);
+});
+
+test("миграция сохраняет заказы, фотографии и связи из действующей базы", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "sdelayka-db-test-"));
+  const path = join(directory, "shop.sqlite");
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      old.exec(await readFile(new URL("../03. DB/schema.sql", import.meta.url), "utf8"));
+      old.exec(`
+        INSERT INTO users VALUES ('u', 'Автор', 'legacy@example.test', 'hash');
+        INSERT INTO sessions VALUES ('token', 'u', 1234567890123);
+        INSERT INTO categories VALUES ('clay', 'Лепка');
+        INSERT INTO products (
+          id, user_id, category_id, type, title, description, price, duration, difficulty, materials,
+          guide, image_url, image_type, image, related_id
+        ) VALUES
+          ('legacy-guide', 'u', 'clay', 'guide', 'Инструкция', 'Описание', 100, '1 час', 'Для новичков',
+           '["Глина"]', 'Шаги', '/api/media/legacy-guide', 'image/png', X'1234', NULL),
+          ('legacy-kit', 'u', 'clay', 'kit', 'Набор', 'Описание', 700, '1 час', 'Для новичков',
+           '["Глина"]', 'Шаги', '/api/media/legacy-kit', 'image/png', X'5678', 'legacy-guide');
+        INSERT INTO orders (id, user_id, request_key, address, total)
+          VALUES ('order', 'u', 'old-key', 'Сохранённый адрес', 700);
+        INSERT INTO order_items VALUES ('order', 'legacy-kit', 700, 1);
+      `);
+    } finally { old.close(); }
+
+    const upgraded = openDatabase(path);
+    try {
+      assert.equal(upgraded.prepare("PRAGMA user_version").get().user_version, 1);
+      assert.deepEqual(upgraded.prepare("PRAGMA foreign_key_check").all(), []);
+      assert.equal(upgraded.prepare("SELECT count(*) AS count FROM sessions WHERE token_hash = 'token'").get().count, 1);
+      const kit = upgraded.prepare("SELECT related_id, image, stock FROM products WHERE id = 'legacy-kit'").get();
+      assert.equal(kit.related_id, "legacy-guide");
+      assert.deepEqual(Buffer.from(kit.image), Buffer.from([0x56, 0x78]));
+      assert.equal(kit.stock, null);
+      const purchase = upgraded.prepare("SELECT address, product_id FROM orders JOIN order_items ON order_id = id").get();
+      assert.equal(purchase.product_id, "legacy-kit");
+      assert.equal(purchase.address, "Сохранённый адрес");
+      upgraded.exec("UPDATE products SET stock = 0 WHERE id = 'lavender-ring-dish'");
+    } finally { upgraded.close(); }
+
+    const reopened = openDatabase(path);
+    try {
+      assert.equal(reopened.prepare("SELECT stock FROM products WHERE id = 'lavender-ring-dish'").get().stock, 0);
+    } finally { reopened.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

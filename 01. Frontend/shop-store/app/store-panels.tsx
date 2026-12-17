@@ -4,7 +4,7 @@ import Image from "next/image";
 import { ArrowDownToLine, ArrowUpRight, Check, Clock3, ImagePlus, Minus, Plus, ShoppingBag, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  api, errorMessage, jsonBody, productLabels, rubles,
+  api, errorMessage, jsonBody, productLabels, quantityLimit, rubles, stockLabel,
   type Account, type CartItem, type Category, type Guide, type Order, type Product, type ProductDetail, type ProductType, type User,
 } from "./store-api";
 
@@ -44,6 +44,8 @@ export function ProductPanel({ detail, onProduct, add, own, inCart, read }: {
   detail: ProductDetail; onProduct: (id: string) => void; add: () => void; own: boolean; inCart: boolean; read: () => void;
 }) {
   const { product, related } = detail;
+  const finished = product.type === "finished";
+  const soldOut = product.stock === 0;
   return (
     <div className="detail">
       <div className="detail-photo"><ProductPhoto product={product} sizes="(max-width: 700px) 90vw, 320px" /></div>
@@ -52,15 +54,21 @@ export function ProductPanel({ detail, onProduct, add, own, inCart, read }: {
         <h2 id="panel-title">{product.title}</h2>
         <p className="detail-author">Автор — {product.author}</p>
         <p>{product.description}</p>
-        <p className="detail-meta"><Clock3 size={16} /> {product.duration} <span>{product.difficulty}</span></p>
-        <h3>{product.type === "kit" ? "В наборе" : "Что понадобится"}</h3>
+        {product.stock === null
+          ? <p className="detail-meta"><Clock3 size={16} /> {product.duration} <span>{product.difficulty}</span></p>
+          : <p className={`detail-meta stock-label ${soldOut ? "out-of-stock" : ""}`}>{stockLabel(product.stock)}</p>}
+        <h3>{finished ? "Материалы" : product.type === "kit" ? "В наборе" : "Что понадобится"}</h3>
         <ul className="materials">{product.materials.map((material, index) => <li key={index}>{material}</li>)}</ul>
-        <p className="muted">{product.type === "kit" ? "Инструкция откроется сразу после покупки. Для набора укажите адрес доставки." : "Цифровая инструкция откроется в кабинете сразу после покупки."}</p>
+        <p className="muted">{finished ? "Адрес доставки можно указать при оформлении заказа." : product.type === "kit" ?
+          "Инструкция откроется сразу после покупки. Для набора укажите адрес доставки." :
+          "Цифровая инструкция откроется в кабинете сразу после покупки."}</p>
         <div className="detail-actions">
           <strong>{rubles(product.price)}</strong>
-          <button type="button" className="button primary" onClick={own ? read : add}>
-            {own ? "Открыть инструкцию" : inCart ? "Перейти в корзину" : "В корзину"}
-          </button>
+          {own && finished
+            ? <span className="muted">Ваша публикация</span>
+            : <button type="button" className="button primary" disabled={soldOut && !inCart} onClick={own ? read : add}>
+              {own ? "Открыть инструкцию" : inCart ? "Перейти в корзину" : soldOut ? "Продано" : "В корзину"}
+            </button>}
         </div>
         {related && <button className="text-button related" onClick={() => onProduct(related.id)}>
           {related.type === "kit" ? "Есть набор с материалами" : "Купить только инструкцию"} <ArrowUpRight size={17} />
@@ -112,13 +120,14 @@ export function AuthPanel({ intent, onSignedIn }: { intent: string; onSignedIn: 
 
 type CartLine = { product: Product; quantity: number };
 
-export function CartPanel({ lines, user, requestKey, change, signIn, onOrder, close }: {
+export function CartPanel({ lines, user, requestKey, change, signIn, onOrder, onAvailabilityError, close }: {
   lines: CartLine[]; user: User | null; requestKey: string; change: (id: string, quantity: number) => void;
-  signIn: () => void; onOrder: (order: Order) => void; close: () => void;
+  signIn: () => void; onOrder: (order: Order) => void; onAvailabilityError: () => void; close: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const shipping = lines.some(({ product }) => product.type === "kit");
+  const shipping = lines.some(({ product }) => product.type !== "guide");
+  const stockChanged = lines.some(({ product, quantity }) => quantity > quantityLimit(product));
   const total = lines.reduce((sum, { product, quantity }) => sum + product.price * quantity, 0);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -133,6 +142,7 @@ export function CartPanel({ lines, user, requestKey, change, signIn, onOrder, cl
       onOrder(order);
     } catch (issue) {
       setError(errorMessage(issue));
+      onAvailabilityError();
     } finally {
       setBusy(false);
     }
@@ -149,10 +159,11 @@ export function CartPanel({ lines, user, requestKey, change, signIn, onOrder, cl
           {lines.map(({ product, quantity }) => <li key={product.id}>
             <div className="cart-photo"><ProductPhoto product={product} sizes="66px" /></div>
             <div className="cart-summary"><strong>{product.title}</strong><span>{rubles(product.price)}</span>
-              {product.type === "kit" && <div className="stepper">
+              {product.stock !== null && quantity > product.stock && <small className="error">{stockLabel(product.stock)}</small>}
+              {product.type !== "guide" && <div className="stepper">
                 <button aria-label={`Уменьшить количество: ${product.title}`} type="button" disabled={busy || quantity === 1} onClick={() => change(product.id, quantity - 1)}><Minus size={14} /></button>
                 <span>{quantity}</span>
-                <button aria-label={`Увеличить количество: ${product.title}`} type="button" disabled={busy || quantity === 20} onClick={() => change(product.id, quantity + 1)}><Plus size={14} /></button>
+                <button aria-label={`Увеличить количество: ${product.title}`} type="button" disabled={busy || quantity >= quantityLimit(product)} onClick={() => change(product.id, quantity + 1)}><Plus size={14} /></button>
               </div>}
             </div>
             <button type="button" className="icon-button remove" aria-label={`Убрать из корзины: ${product.title}`} disabled={busy} onClick={() => change(product.id, 0)}><X size={16} /></button>
@@ -164,6 +175,7 @@ export function CartPanel({ lines, user, requestKey, change, signIn, onOrder, cl
         <div className="cart-total"><span>Итого</span><strong>{rubles(total)}</strong></div>
         <p className="demo-note">Демонстрационный заказ. Деньги не списываются, доставка не отправляется.</p>
         {error && <p className="error" role="alert">{error}</p>}
+        {stockChanged && <p className="error" role="status">Измените количество или удалите проданные изделия из корзины.</p>}
         <button className="button primary" disabled={busy}>
           {busy ? "Оформляем…" : user ? "Оформить тестовый заказ" : "Войти и оформить заказ"}
         </button>
@@ -180,7 +192,9 @@ export function PublishPanel({ categories, products, user, onPublished }: {
   const [photo, setPhoto] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const related = products.filter((p) => p.authorId === user.id && p.categoryId === category && p.type !== type);
+  const finished = type === "finished";
+  const related = finished ? [] : products.filter((p) =>
+    p.authorId === user.id && p.categoryId === category && p.type !== type && p.type !== "finished");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -200,11 +214,12 @@ export function PublishPanel({ categories, products, user, onPublished }: {
   return (
     <>
       <h2 id="panel-title">Опубликовать работу</h2>
-      <p className="muted">Добавьте набор с материалами или цифровую инструкцию.</p>
+      <p className="muted">Добавьте готовое изделие, набор с материалами или цифровую инструкцию.</p>
       <form className="stack-form" onSubmit={submit}>
         <div className="form-grid">
           <label>Формат<select name="type" value={type} onChange={(event) => setType(event.target.value as ProductType)}>
             <option value="kit">Набор с материалами</option><option value="guide">Цифровая инструкция</option>
+            <option value="finished">Готовое изделие</option>
           </select></label>
           <label>Категория<select name="categoryId" value={category} required onChange={(event) => setCategory(event.target.value)}>
             <option value="" disabled>Выберите категорию</option>
@@ -213,13 +228,14 @@ export function PublishPanel({ categories, products, user, onPublished }: {
         </div>
         <label>Название<input name="title" required minLength={3} maxLength={100} /></label>
         <label>Описание<textarea name="description" rows={3} required minLength={20} maxLength={2000} /></label>
-        <div className="form-grid three">
+        <div className={`form-grid ${finished ? "" : "three"}`}>
           <label>Цена, ₽<input type="number" name="price" required min={1} max={1000000} /></label>
-          <label>Время работы<input name="duration" placeholder="Например, 2 часа" required minLength={2} maxLength={40} /></label>
-          <label>Сложность<select name="difficulty"><option>Для новичков</option><option>Средний уровень</option><option>С опытом</option></select></label>
+          {finished ? <label>В наличии, шт.<input type="number" name="stock" required min={1} max={1000} defaultValue={1} /></label> :
+            <><label>Время работы<input name="duration" placeholder="Например, 2 часа" required minLength={2} maxLength={40} /></label>
+              <label>Сложность<select name="difficulty"><option>Для новичков</option><option>Средний уровень</option><option>С опытом</option></select></label></>}
         </div>
-        <label>{type === "kit" ? "Что входит в набор" : "Что понадобится"}<textarea name="materials" rows={2} placeholder="Каждый материал на новой строке" required minLength={2} maxLength={1200} /></label>
-        <label>Пошаговая инструкция<textarea name="guide" rows={5} required minLength={20} maxLength={20000} /><small className="muted">Текст будет доступен покупателям в личном кабинете.</small></label>
+        <label>{finished ? "Материалы изделия" : type === "kit" ? "Что входит в набор" : "Что понадобится"}<textarea name="materials" rows={2} placeholder="Каждый материал на новой строке" required minLength={2} maxLength={1200} /></label>
+        {!finished && <label>Пошаговая инструкция<textarea name="guide" rows={5} required minLength={20} maxLength={20000} /><small className="muted">Текст будет доступен покупателям в личном кабинете.</small></label>}
         {related.length > 0 && <label>Связанная карточка<select key={`${category}-${type}`} name="relatedId">
           <option value="">Не связывать</option>
           {related.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -262,7 +278,9 @@ export function AccountPanel({ account, user, publish, signOut, openProduct, rea
           {order.address && <p className="muted">Адрес доставки — {order.address}</p>}
           {order.items.map((item) => <div className="account-row" key={item.productId}>
             <span>{item.title}{item.quantity > 1 && ` × ${item.quantity}`}</span>
-            <button className="text-button" onClick={() => read(item.productId)}>Инструкция <ArrowUpRight size={16} /></button>
+            {item.type === "finished"
+              ? <button className="text-button" onClick={() => openProduct(item.productId)}>Карточка <ArrowUpRight size={16} /></button>
+              : <button className="text-button" onClick={() => read(item.productId)}>Инструкция <ArrowUpRight size={16} /></button>}
           </div>)}
         </div>)}
       </section>
@@ -270,7 +288,8 @@ export function AccountPanel({ account, user, publish, signOut, openProduct, rea
         <h3>Мои публикации</h3>
         <p className="demo-note">Тестовые продажи: {account.sales} шт. на {rubles(account.revenue)}.</p>
         {account.listings.map((item) => <div className="account-row" key={item.id}>
-          <span>{item.title}</span><button className="text-button" onClick={() => openProduct(item.id)}>Карточка <ArrowUpRight size={16} /></button>
+          <span>{item.title}{item.stock !== null && <small className="listing-stock">{stockLabel(item.stock)}</small>}</span>
+          <button className="text-button" onClick={() => openProduct(item.id)}>Карточка <ArrowUpRight size={16} /></button>
         </div>)}
         <button className="button primary" onClick={publish}>Опубликовать работу</button>
       </section>
@@ -297,10 +316,11 @@ export function GuidePanel({ instruction }: { instruction: Guide }) {
 }
 
 export function ReceiptPanel({ order, openAccount }: { order: Order; openAccount: () => void }) {
+  const hasInstruction = order.items.some((item) => item.type !== "finished");
   return <div className="receipt">
     <span className="receipt-check"><Check size={26} /></span>
     <h2 id="panel-title">Тестовый заказ оформлен</h2>
-    <p>Инструкции доступны в личном кабинете.</p>
+    <p>{hasInstruction ? "Инструкции доступны в личном кабинете." : "Заказ и адрес доставки сохранены в личном кабинете."}</p>
     <strong>{rubles(order.total)}</strong>
     <button className="button primary" onClick={openAccount}>Открыть кабинет</button>
   </div>;

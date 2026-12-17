@@ -59,6 +59,18 @@ const products = [
     guide: "1. Перенесите рисунок на ткань: нарисуйте три веточки с бутонами.\n2. Вышейте стебли швом «назад иголку».\n3. Добавьте лепестки отдельными петлями, а в серединках цветов сделайте французские узелки.",
     related: "wildflowers",
   },
+  {
+    id: "lavender-ring-dish", author: "studio-clay", category: "clay", type: "finished",
+    title: "Тарелочка для колец «Астра»", price: 1290, image: "finished-dish", stock: 3,
+    description: "Готовая сиреневая тарелочка с волнистым краем и рельефным жёлтым цветком. Диаметр 11 см. Подойдёт для колец и серёжек.",
+    materials: ["Керамика", "Глазурь"],
+  },
+  {
+    id: "cotton-wall-hanging", author: "studio-knot", category: "macrame", type: "finished",
+    title: "Панно «Хлопок»", price: 2490, image: "finished-panel", stock: 2,
+    description: "Настенное панно ручной работы из молочного хлопкового шнура. Размер 28 × 44 см. Петля для подвеса уже закреплена на деревянной планке.",
+    materials: ["Хлопковый шнур", "Деревянная планка"],
+  },
 ];
 
 export function seed(db) {
@@ -67,8 +79,8 @@ export function seed(db) {
   const putProduct = db.prepare(`
     INSERT OR IGNORE INTO products (
       id, user_id, category_id, type, title, description, price,
-      duration, difficulty, materials, guide, image_url, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')
+      duration, difficulty, materials, guide, image_url, stock, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')
   `);
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -77,7 +89,8 @@ export function seed(db) {
     for (const product of products) {
       putProduct.run(
         product.id, product.author, product.category, product.type, product.title, product.description, product.price,
-        product.duration, product.difficulty, JSON.stringify(product.materials), product.guide, `/crafts/${product.image}.webp`,
+        product.duration ?? "", product.difficulty ?? "", JSON.stringify(product.materials), product.guide ?? "",
+        `/crafts/${product.image}.webp`, product.stock ?? null,
       );
     }
     const relate = db.prepare("UPDATE products SET related_id = ? WHERE id = ? AND related_id IS NULL");

@@ -43,7 +43,7 @@ function imageFormat(bytes) {
 const productSelect = `
   SELECT p.id, p.user_id AS authorId, u.name AS author, p.category_id AS categoryId,
          c.name AS category, p.type, p.title, p.description, p.price, p.duration, p.difficulty,
-         p.materials, p.image_url AS imageUrl, p.related_id AS relatedId
+         p.materials, p.image_url AS imageUrl, p.related_id AS relatedId, p.stock
   FROM products p JOIN users u ON u.id = p.user_id
   JOIN categories c ON c.id = p.category_id
 `;
@@ -137,26 +137,31 @@ export function createShop(db, secureCookie = false) {
   }
 
   async function publish(user, form) {
+    const type = form.get("type");
+    if (!["kit", "guide", "finished"].includes(type)) throw new ShopError(400, "Выберите формат товара.");
+    const finished = type === "finished";
     const title = requiredText(form.get("title"), "Название", 3, 100);
     const description = requiredText(form.get("description"), "Описание", 20, 2000);
-    const duration = requiredText(form.get("duration"), "Время работы", 2, 40);
-    const guide = requiredText(form.get("guide"), "Инструкция", 20, 20000);
+    const duration = finished ? "" : requiredText(form.get("duration"), "Время работы", 2, 40);
+    const guide = finished ? "" : requiredText(form.get("guide"), "Инструкция", 20, 20000);
     const category = form.get("categoryId");
-    const type = form.get("type");
-    const difficulty = form.get("difficulty");
+    const difficulty = finished ? "" : form.get("difficulty");
     const price = Number(form.get("price"));
+    const stock = finished ? Number(form.get("stock")) : null;
     const materials = requiredText(form.get("materials"), "Материалы", 2, 1200).split("\n").map((line) => line.trim()).filter(Boolean);
     const relatedId = form.get("relatedId") || null;
-    if (type !== "kit" && type !== "guide") throw new ShopError(400, "Выберите формат товара.");
     if (typeof category !== "string" || !db.prepare("SELECT id FROM categories WHERE id = ?").get(category)) {
       throw new ShopError(400, "Выберите категорию.");
     }
-    if (!["Для новичков", "Средний уровень", "С опытом"].includes(difficulty)) throw new ShopError(400, "Выберите уровень сложности.");
+    if (!finished && !["Для новичков", "Средний уровень", "С опытом"].includes(difficulty)) throw new ShopError(400, "Выберите уровень сложности.");
     if (!Number.isInteger(price) || price < 1 || price > 1000000) throw new ShopError(400, "Укажите цену от 1 до 1 000 000 ₽.");
+    if (finished && (!Number.isInteger(stock) || stock < 1 || stock > 1000)) {
+      throw new ShopError(400, "Укажите количество изделий от 1 до 1000.");
+    }
     if (relatedId) {
       const related = typeof relatedId === "string" && productById(relatedId);
-      if (!related || related.authorId !== user.id || related.type === type || related.categoryId !== category) {
-        throw new ShopError(400, "Выберите свою карточку другого формата в той же категории.");
+      if (finished || !related || related.type === "finished" || related.authorId !== user.id || related.type === type || related.categoryId !== category) {
+        throw new ShopError(400, "Связать можно свои набор и инструкцию из одной категории.");
       }
     }
     const photo = form.get("image");
@@ -169,11 +174,11 @@ export function createShop(db, secureCookie = false) {
     db.prepare(`
       INSERT INTO products (
         id, user_id, category_id, type, title, description, price, duration, difficulty,
-        materials, guide, image_url, image_type, image, related_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        materials, guide, image_url, image_type, image, related_id, stock
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, user.id, category, type, title, description, price, duration, difficulty, JSON.stringify(materials),
-      guide, `/api/media/${id}`, mime, bytes, relatedId,
+      guide, `/api/media/${id}`, mime, bytes, relatedId, stock,
     );
     return productById(id);
   }
@@ -218,7 +223,7 @@ export function createShop(db, secureCookie = false) {
       seen.add(item.productId);
       return { product: entry, quantity: item.quantity };
     });
-    const address = items.some(({ product }) => product.type === "kit")
+    const address = items.some(({ product }) => product.type !== "guide")
       ? requiredText(body.address, "Адрес доставки", 8, 300) : "";
     const total = items.reduce((sum, { product, quantity }) => sum + product.price * quantity, 0);
     const id = randomUUID();
@@ -231,8 +236,14 @@ export function createShop(db, secureCookie = false) {
       `).run(id, user.id, key, address, total);
       created = Boolean(result.changes);
       if (created) {
+        const sell = db.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?");
         const addItem = db.prepare("INSERT INTO order_items VALUES (?, ?, ?, ?)");
-        for (const { product, quantity } of items) addItem.run(id, product.id, product.price, quantity);
+        for (const { product, quantity } of items) {
+          if (product.type === "finished" && !sell.run(quantity, product.id, quantity).changes) {
+            throw new ShopError(409, `«${product.title}»: количество в наличии изменилось. Проверьте корзину.`);
+          }
+          addItem.run(id, product.id, product.price, quantity);
+        }
       }
       db.exec("COMMIT");
     } catch (error) {
@@ -257,14 +268,14 @@ export function createShop(db, secureCookie = false) {
 
   function guide(user, id) {
     const row = db.prepare(`
-      SELECT p.title, p.guide FROM products p WHERE p.id = ? AND (
+      SELECT p.title, p.guide FROM products p WHERE p.id = ? AND p.type <> 'finished' AND (
         p.user_id = ? OR EXISTS (
           SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
           WHERE i.product_id = p.id AND o.user_id = ?
         )
       )
     `).get(id, user.id, user.id);
-    if (!row) throw new ShopError(404, "Инструкция появится в кабинете после покупки.");
+    if (!row) throw new ShopError(404, "Инструкция недоступна.");
     return row;
   }
 
