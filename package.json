@@ -1,0 +1,12 @@
+{
+  "name": "shop-of-items",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "dev": "node scripts/run-shop.mjs dev",
+    "start": "node scripts/run-shop.mjs start",
+    "build": "npm --prefix '01. Frontend/shop-store' run build",
+    "lint": "npm --prefix '01. Frontend/shop-store' run lint",
+    "test": "node --test '02. API/shop.test.mjs'"
+  }
+}
