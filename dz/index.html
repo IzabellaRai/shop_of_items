@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Презентация проекта</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      overflow: hidden;
+    }
+    img {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 12px;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5);
+    }
+    footer {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 16px;
+      padding: 14px;
+      background: #020617;
+    }
+    button {
+      background: #38bdf8;
+      color: #0f172a;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <main>
+    <img id="slide" src="slides/20261228_111606_0_io_thread_1798438441805.png" alt="Слайд">
+  </main>
+
+  <footer>
+    <button id="prev">← Назад</button>
+    <span id="counter">1 / 6</span>
+    <button id="next">Вперёд →</button>
+  </footer>
+
+  <script>
+    const slides = [
+      "slides/20261228_111606_0_io_thread_1798438441805.png",
+      "slides/1_io_thread_1798438442106_271421601346715.png",
+      "slides/2_io_thread_1798438442203_271429142115408.png",
+      "slides/3_io_thread_1798438442251_271434574810485.png",
+      "slides/4_io_thread_1798438442309_271439902983639.png",
+      "slides/5_io_thread_1798438442334_271445475709178.png"
+    ];
+
+    let current = 0;
+    const img = document.getElementById('slide');
+    const prev = document.getElementById('prev');
+    const next = document.getElementById('next');
+    const counter = document.getElementById('counter');
+
+    function update() {
+      img.src = slides[current];
+      counter.textContent = `${current + 1} / ${slides.length}`;
+      prev.disabled = current === 0;
+      next.disabled = current === slides.length - 1;
+    }
+
+    prev.onclick = () => { if (current > 0) { current--; update(); } };
+    next.onclick = () => { if (current < slides.length - 1) { current++; update(); } };
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') next.click();
+      if (e.key === 'ArrowLeft') prev.click();
+    });
+    update();
+  </script>
+</body>
+</html>
